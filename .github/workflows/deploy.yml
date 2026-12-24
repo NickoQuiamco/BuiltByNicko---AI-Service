@@ -1,0 +1,122 @@
+name: BuiltByNicko - AI Service
+
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: builtbynicko-ai-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      IMAGE: builtbynicko-ai:${{ github.sha }}
+      DEPLOY_HOST: ${{ vars.AI_DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.AI_DEPLOY_USER || 'root' }}
+    steps:
+      - name: Check out the AI service
+        uses: actions/checkout@v4
+
+      - name: Build the Docker image
+        run: docker build --tag "$IMAGE" .
+
+      - name: Test the image
+        run: |
+          docker run --rm --network none \
+            --mount "type=bind,source=$PWD/tests,target=/service/tests,readonly" \
+            "$IMAGE" python -m unittest discover -s tests -q
+
+      - name: Set up SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.AI_SSH_KNOWN_HOSTS }}
+        run: |
+          : "${DEPLOY_HOST:?Set AI_DEPLOY_HOST}"
+          : "${SSH_PRIVATE_KEY:?Set SSH_PRIVATE_KEY}"
+          : "${SSH_KNOWN_HOSTS:?Set AI_SSH_KNOWN_HOSTS}"
+          install -d -m 0700 "$HOME/.ssh"
+          umask 077
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/ai-deploy"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+
+      - name: Transfer the tested image
+        shell: bash
+        run: |
+          docker save "$IMAGE" | gzip -1 | ssh -i "$HOME/.ssh/ai-deploy" \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -- \
+            "$DEPLOY_USER@$DEPLOY_HOST" 'docker load'
+
+      - name: Deploy and verify
+        shell: bash
+        run: |
+          ssh -i "$HOME/.ssh/ai-deploy" -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -- "$DEPLOY_USER@$DEPLOY_HOST" \
+            "bash -s -- '$IMAGE'" <<'REMOTE'
+          set -euo pipefail
+          image=$1
+          service=builtbynicko-ai
+          backup=${service}-rollback
+          deploy_dir=/opt/builtbynicko-ai
+          env_file=$deploy_dir/.env
+          state=$deploy_dir/state
+          test -r "$env_file"
+          test -d "$state"
+          docker image inspect "$image" >/dev/null
+
+          if docker container inspect "$backup" >/dev/null 2>&1; then
+            echo "Previous rollout needs attention. Inspect $backup before deploying."
+            exit 1
+          fi
+
+          moved=false
+          created=false
+          rollback() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              if [ "$created" = true ]; then
+                docker rm -f "$service" >/dev/null
+              fi
+              if [ "$moved" = true ]; then
+                docker rename "$backup" "$service"
+                docker start "$service" >/dev/null
+              fi
+            fi
+          }
+          trap rollback EXIT
+
+          if docker container inspect "$service" >/dev/null 2>&1; then
+            docker rename "$service" "$backup"
+            moved=true
+            docker stop "$backup" >/dev/null
+          fi
+
+          docker create --name "$service" --restart unless-stopped \
+            --env-file "$env_file" -e AI_DATABASE=/service/state/service.sqlite3 \
+            --mount "type=bind,source=$state,target=/service/state" \
+            -p 127.0.0.1:8000:8000 "$image" >/dev/null
+          created=true
+          docker start "$service" >/dev/null
+
+          for attempt in $(seq 1 30); do
+            if docker exec "$service" python -c 'import json, urllib.request; result = json.load(urllib.request.urlopen("http://127.0.0.1:8000/api/v1/health", timeout=2)); raise SystemExit(0 if result.get("status") == "ok" and result.get("mode") == "live" else 1)' 2>/dev/null; then
+              if [ "$moved" = true ]; then
+                docker rm "$backup" >/dev/null
+              fi
+              trap - EXIT
+              echo "AI service is healthy in live mode."
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "AI service failed its live health check. Rolling back."
+          exit 1
+          REMOTE

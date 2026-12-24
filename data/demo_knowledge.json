@@ -1,0 +1,13 @@
+{
+  "documents": [
+    {
+      "id": "builtbynicko-portfolio",
+      "category": "portfolio",
+      "title": "BuiltByNicko Web Developer Portfolio",
+      "text": "Nicko Quiamco's professional portfolio showcases web development projects built with Vue, Strapi, and other web technologies.",
+      "source": "BuiltByNicko homepage",
+      "url": "https://builtbynicko.com/",
+      "technologies": ["Vue", "Strapi"]
+    }
+  ]
+}

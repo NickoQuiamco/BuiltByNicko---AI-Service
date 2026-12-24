@@ -1,0 +1,11 @@
+.env
+.env.*
+.git
+.github
+.venv*
+**/__pycache__
+*.egg-info
+build
+data/*private*
+data/*.sqlite3*
+data/knowledge_base.json
