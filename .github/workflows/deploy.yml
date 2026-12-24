@@ -23,7 +23,7 @@ jobs:
       DEPLOY_USER: ${{ vars.AI_DEPLOY_USER || 'root' }}
     steps:
       - name: Check out the AI service
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Build the Docker image
         run: docker build --tag "$IMAGE" .
