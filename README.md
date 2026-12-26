@@ -139,10 +139,12 @@ docker run --rm --env-file /opt/builtbynicko-ai/.env \
 ```
 
 The workflow builds and tests the image in GitHub Actions, transfers it
-over SSH, and checks live health on the droplet. Once healthy, the service
-listens on `127.0.0.1:8000` for the droplet's HTTPS reverse proxy. Configure
-the frontend's `VITE_AI_API_URL` to use that public HTTPS endpoint. If the health
-check fails, the workflow restores the previous container when one exists.
+over SSH, joins the `builtbynicko-app` Docker network, and checks live health
+on the droplet. The frontend container reaches `http://builtbynicko-ai:8000`
+on that network. Its Node server forwards requests from the portfolio's
+same-origin `/ai-api` route. The host loopback mapping remains available during
+the rollout. If the AI health check fails, the workflow restores the previous
+container when one exists.
 
 ### Docker runtime
 
@@ -154,12 +156,11 @@ the same volume before starting live mode. Use one worker and one replica.
 Sessions and rate limits are in memory. Multiple replicas require a shared
 session and throttling store and coordinated booking reservations.
 
-Serve both origins over HTTPS. Forward the streaming response without proxy
-buffering. If using an edge proxy, pass client IPs only through a trusted
-configured proxy and set Uvicorn's `--forwarded-allow-ips` to that proxy's
-addresses. In other cases retain `--no-proxy-headers`. Preserve the frontend
-history fallback to `index.html` for direct routes. The existing Nginx file
-already has this rule. Strapi and MySQL deployments need no changes.
+Serve the public frontend over HTTPS and forward NDJSON without buffering.
+Uvicorn currently uses the connecting peer for IP throttling, so requests
+forwarded by the frontend share that container's IP limit. Session throttling
+still applies per session. Per-visitor IP throttling through a proxy requires
+a trusted forwarding configuration that matches the public ingress.
 
 ## API
 

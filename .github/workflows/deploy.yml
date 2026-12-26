@@ -64,12 +64,22 @@ jobs:
           image=$1
           service=builtbynicko-ai
           backup=${service}-rollback
+          network=builtbynicko-app
           deploy_dir=/opt/builtbynicko-ai
           env_file=$deploy_dir/.env
           state=$deploy_dir/state
-          test -r "$env_file"
-          test -d "$state"
+          if [ ! -f "$env_file" ] || [ ! -r "$env_file" ]; then
+            echo "Deployment configuration $env_file must be a file readable by the SSH deploy user." >&2
+            exit 1
+          fi
+          if [ ! -d "$state" ]; then
+            echo "Deployment state directory $state is missing or inaccessible to the SSH deploy user." >&2
+            exit 1
+          fi
           docker image inspect "$image" >/dev/null
+          docker network inspect "$network" >/dev/null 2>&1 ||
+            docker network create "$network" >/dev/null ||
+            docker network inspect "$network" >/dev/null
 
           if docker container inspect "$backup" >/dev/null 2>&1; then
             echo "Previous rollout needs attention. Inspect $backup before deploying."
@@ -99,6 +109,7 @@ jobs:
           fi
 
           docker create --name "$service" --restart unless-stopped \
+            --network "$network" \
             --env-file "$env_file" -e AI_DATABASE=/service/state/service.sqlite3 \
             --mount "type=bind,source=$state,target=/service/state" \
             -p 127.0.0.1:8000:8000 "$image" >/dev/null
@@ -117,6 +128,10 @@ jobs:
             sleep 2
           done
 
+          docker inspect --format 'AI container state: {{.State.Status}} (exit code {{.State.ExitCode}}, restarts {{.RestartCount}})' "$service" >&2 || true
+          if docker exec "$service" python -c 'import json, urllib.request; result = json.load(urllib.request.urlopen("http://127.0.0.1:8000/api/v1/health", timeout=2)); raise SystemExit(0 if result.get("status") == "ok" and result.get("mode") == "demo" else 1)' 2>/dev/null; then
+            echo "The AI service is healthy in demo mode. Set AI_DEMO=false in $env_file for deployment." >&2
+          fi
           echo "AI service failed its live health check. Rolling back."
           exit 1
           REMOTE
